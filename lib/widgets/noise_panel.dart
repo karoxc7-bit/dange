@@ -270,8 +270,7 @@ class NoisePanel extends StatelessWidget {
                 _AiSmartRow(
                   active: v.aiOn,
                   analysis: analysis,
-                  onChanged: (val) =>
-                      onKnobChanged('aiSmart', val ? 1.0 : 0.0),
+                  onChanged: (val) => onKnobChanged('aiSmart', val ? 1.0 : 0.0),
                 ),
                 const SizedBox(height: 4),
               ],
@@ -323,8 +322,7 @@ class NoisePanel extends StatelessWidget {
                       EffectPillButton(
                         icon: Icons.compare_arrows_rounded,
                         label: 'A/B',
-                        tooltip:
-                            'دەست لەسەر دابنێ بۆ گوێگرتن لە دەنگی ئەسڵی',
+                        tooltip: 'دەست لەسەر دابنێ بۆ گوێگرتن لە دەنگی ئەسڵی',
                         active: bypassed,
                         enabled: canPreview,
                         color: AppTheme.accent,
