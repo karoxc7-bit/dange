@@ -1,0 +1,123 @@
+name: iOS-ipa-build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    name: iOS Build
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      # Xcode 16 still applies "iPhone Developer" from project.pbxproj
+      # (sdk-specific key beats CODE_SIGN_IDENTITY=-). Strip signing so
+      # Thin Binary / embed_and_thin does not look for a Team.
+      - name: Disable code signing for CI
+        run: |
+          printf '%s\n' \
+            'CODE_SIGN_STYLE = Manual' \
+            'CODE_SIGN_IDENTITY = -' \
+            'CODE_SIGN_IDENTITY[sdk=iphoneos*] = -' \
+            'CODE_SIGN_IDENTITY[sdk=iphonesimulator*] = -' \
+            'CODE_SIGNING_ALLOWED = NO' \
+            'CODE_SIGNING_REQUIRED = NO' \
+            'DEVELOPMENT_TEAM =' \
+            'PROVISIONING_PROFILE_SPECIFIER =' \
+            'IPHONEOS_DEPLOYMENT_TARGET = 15.0' \
+            'VALIDATE_PRODUCT = NO' \
+            'AD_HOC_CODE_SIGNING_ALLOWED = YES' \
+            > ios/Flutter/CI.xcconfig
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('ios/Runner.xcodeproj/project.pbxproj')
+          text = p.read_text()
+          text = text.replace('CODE_SIGN_STYLE = Automatic;', 'CODE_SIGN_STYLE = Manual;')
+          text = text.replace(
+              '"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";',
+              '"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "-";',
+          )
+          needle = 'PRODUCT_BUNDLE_IDENTIFIER = com.dengsazi.dengsaziPro;'
+          inject = (
+              'CODE_SIGNING_ALLOWED = NO;\n'
+              '\t\t\t\tCODE_SIGNING_REQUIRED = NO;\n'
+              '\t\t\t\tCODE_SIGN_STYLE = Manual;\n'
+              '\t\t\t\tCODE_SIGN_IDENTITY = "-";\n'
+              '\t\t\t\t"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "-";\n'
+              '\t\t\t\tDEVELOPMENT_TEAM = "";\n'
+              '\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "";\n'
+              '\t\t\t\tVALIDATE_PRODUCT = NO;\n'
+              '\t\t\t\t' + needle
+          )
+          if needle in text:
+              text = text.replace(needle, inject)
+          p.write_text(text)
+          PY
+
+      - name: Build iOS (unsigned)
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign --config-only
+          set +e
+          xcodebuild \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios_ci \
+            -skipPackagePluginValidation \
+            -skip-testing \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=- \
+            "CODE_SIGN_IDENTITY[sdk=iphoneos*]"=- \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= \
+            VALIDATE_PRODUCT=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build 2>&1 | tee /tmp/xcode_build.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "===== Xcode errors ====="
+            grep -E "error:|fatal error|CODE_SIGN|provisioning|PhaseScriptExecution failed|requires a development team" /tmp/xcode_build.log | tail -80
+            exit "$status"
+          fi
+          APP="build/ios_ci/Build/Products/Release-iphoneos/Runner.app"
+          test -d "$APP"
+          mkdir -p build/ios/iphoneos
+          rm -rf build/ios/iphoneos/Runner.app
+          cp -R "$APP" build/ios/iphoneos/Runner.app
+
+      - run: mkdir Payload
+        working-directory: build/ios/iphoneos
+
+      - run: mv Runner.app/ Payload
+        working-directory: build/ios/iphoneos
+
+      - name: Zip output
+        run: zip -qq -r -9 FlutterIpaExport.ipa Payload
+        working-directory: build/ios/iphoneos
+
+      - name: Upload binaries to release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: build/ios/iphoneos/FlutterIpaExport.ipa
+          tag: v1.0
+          overwrite: true
+          body: "This is first release"
